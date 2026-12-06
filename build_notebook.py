@@ -23,10 +23,20 @@ worth knowing:
 """
 
 import json
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
 REPO = "https://github.com/Sym-jay/polyphage"
+
+# Kept in step with polyphage.provenance.UPSTREAM_COMMITS, which is what the
+# runtime checks the clones against. Imported rather than retyped so the
+# notebook and the drift check can never disagree.
+sys.path.insert(0, str(HERE))
+from polyphage.provenance import UPSTREAM_COMMITS  # noqa: E402
+
+PROTEINMPNN_COMMIT = UPSTREAM_COMMITS["ProteinMPNN"]
+THERMOMPNN_COMMIT = UPSTREAM_COMMITS["ThermoMPNN"]
 
 # This script is deliberately idempotent: running it twice on an unchanged tree
 # produces a byte-identical notebook. An earlier version stamped Cell 1 with the
@@ -91,12 +101,18 @@ after the fact, and a result whose code version is unknown cannot go in a paper.
 """),
     code(f"""
 POLYPHAGE_REF = "main"   # branch, tag or commit to run
+SEED = 1                 # one seed for the whole session
+
+import subprocess, sys, pathlib
+
+# Upstream model code is pinned by commit, not by branch. A branch is not a
+# version: cloning a moving `main` is the one dependency here that can change
+# under you with nothing in the record to show it.
+PROTEINMPNN_COMMIT = "{PROTEINMPNN_COMMIT}"
 
 !git clone -q https://github.com/dauparas/ProteinMPNN.git
 %cd ProteinMPNN
-!pip install -q biopython pymoo pandas matplotlib
-
-import subprocess, sys
+!git checkout -q $PROTEINMPNN_COMMIT
 
 !rm -rf /content/pp_src /content/ProteinMPNN/polyphage
 # Full clone, then checkout: `clone --branch` rejects a bare commit SHA, and
@@ -106,7 +122,19 @@ subprocess.run(
     ["git", "-C", "/content/pp_src", "checkout", "-q", POLYPHAGE_REF], check=True
 )
 !cp -r /content/pp_src/polyphage /content/ProteinMPNN/polyphage
-!mkdir -p outputs inputs/pdbs inputs/design_target
+!mkdir -p outputs inputs/pdbs inputs/design_target /content/results
+
+# Pinned when the checked-out ref carries a lock file; unpinned only on the
+# very first run against a ref that has none. This cell writes the lock file it
+# would have used, so the fix is always one commit away.
+_req = pathlib.Path("/content/pp_src/requirements-colab.txt")
+if _req.exists():
+    !pip install -q -r {{_req}}
+    print(f"installed pinned from {{_req.name}}")
+else:
+    !pip install -q biopython pymoo pandas matplotlib
+    print("UNPINNED: this ref has no requirements-colab.txt.")
+    print("Commit the one written below and later runs are reproducible.")
 
 sys.path.insert(0, '/content/ProteinMPNN')
 
@@ -117,14 +145,25 @@ sys.path.insert(0, '/content/ProteinMPNN')
 for _m in [_m for _m in sys.modules if _m.startswith('polyphage')]:
     del sys.modules[_m]
 
-sha = subprocess.run(
-    ["git", "-C", "/content/pp_src", "rev-parse", "--short", "HEAD"],
-    capture_output=True, text=True,
-).stdout.strip()
-print(f"polyphage code : {{sha}}  (ref: {{POLYPHAGE_REF}})")
+from polyphage import (format_environment, set_global_seed, write_environment,
+                       write_requirements)
+
+set_global_seed(SEED)
+
+# ENV is the record that goes with every number this session produces: code
+# SHA, package versions, accelerator, and whether the upstream clones match
+# their pins. Pass it to `log_run(..., provenance=ENV)`.
+ENV = write_environment(
+    "/content/results/environment.json",
+    code_repo="/content/pp_src",
+    upstream={{"ProteinMPNN": "/content/ProteinMPNN"}},
+)
+write_requirements(ENV, "/content/results/requirements-colab.txt")
+
+print(format_environment(ENV))
 print()
-print(f"Record `polyphage @ {{sha}}` with any result from this session. It is")
-print("the only thing that makes a run identifiable after the fact.")
+print(f"ref: {{POLYPHAGE_REF}}   seed: {{SEED}}")
+print("Record the SHA above with any result. results/environment.json has the rest.")
 print("ready")
 """),
     md("""
@@ -238,7 +277,7 @@ wall = time.time() - t0
 reports = report_front(target, res, names)
 print_front(reports)
 print(summarize(reports))
-log_run(config, reports, wall)
+log_run(config, reports, wall, provenance=ENV)
 """),
     md("""
 ### Cell 7b — Reproducibility (GATE)
@@ -296,7 +335,7 @@ wall = time.time() - t0
 
 reports = report_front(target, res, names)
 print_front(reports)
-log_run(config, reports, wall)
+log_run(config, reports, wall, provenance=ENV)
 """),
     md("""
 ## Cell 10 — Save the run log
@@ -347,12 +386,26 @@ predicts **ddG** -- the change in folding free energy when you mutate a residue.
 **Negative ddG = more stable.** It is built on ProteinMPNN's own embeddings, so
 it shares the backbone already loaded here.
 """),
-    code("""
+    code(f"""
 %cd /content
-!git clone https://github.com/Kuhlman-Lab/ThermoMPNN.git
+THERMOMPNN_COMMIT = "{THERMOMPNN_COMMIT}"
+!git clone -q https://github.com/Kuhlman-Lab/ThermoMPNN.git
+!git -C /content/ThermoMPNN checkout -q $THERMOMPNN_COMMIT
 !pip install -q pytorch-lightning omegaconf
 %cd /content/ProteinMPNN
-print("cloned")
+
+# Re-record now that the second model is on disk, so environment.json covers
+# both clones rather than only the one Cell 1 could see.
+from polyphage import format_environment, write_environment, write_requirements
+
+ENV = write_environment(
+    "/content/results/environment.json",
+    code_repo="/content/pp_src",
+    upstream={{"ProteinMPNN": "/content/ProteinMPNN",
+              "ThermoMPNN": "/content/ThermoMPNN"}},
+)
+write_requirements(ENV, "/content/results/requirements-colab.txt")
+print(format_environment(ENV))
 """),
     md("""
 ## Cell 13 — Confirm the interface (do not skip)
@@ -476,7 +529,7 @@ wall = time.time() - t0
 
 reports = report_front(target, res, names)
 print_front(reports)
-log_run({**config, "objectives": names}, reports, wall)
+log_run({**config, "objectives": names}, reports, wall, provenance=ENV)
 """),
     md("""
 ## Cell 16 — Control the new front

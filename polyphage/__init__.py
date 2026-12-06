@@ -40,6 +40,17 @@ from .control import (
     uniform_aa_sampler,
 )
 from .optimize import ObjectiveSpec, foldability_objective, novelty_objective, run
+from .provenance import (
+    TRACKED_PACKAGES,
+    UPSTREAM_COMMITS,
+    environment_report,
+    format_environment,
+    requirements_lines,
+    set_global_seed,
+    upstream_drift,
+    write_environment,
+    write_requirements,
+)
 from .replicate import (
     ReplicationResult,
     front_diversity,
@@ -71,6 +82,9 @@ __all__ = [
     "TriadGeometry", "check_wildtype", "print_screen", "screen", "triad_geometry",
     "BatchScorer", "SubprocessScorer", "check_equivalence",
     "ObjectiveSpec", "foldability_objective", "novelty_objective", "run",
+    "TRACKED_PACKAGES", "UPSTREAM_COMMITS", "environment_report",
+    "format_environment", "requirements_lines", "set_global_seed",
+    "upstream_drift", "write_environment", "write_requirements",
     "StabilityOracle", "stability_objective",
     "compare_to_null", "repeat_seeds_summary", "run_control",
     "BaselineVariant", "compare_to_front", "greedy_ddg_variant",
