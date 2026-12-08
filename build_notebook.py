@@ -23,10 +23,20 @@ worth knowing:
 """
 
 import json
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
 REPO = "https://github.com/Sym-jay/polyphage"
+
+# Kept in step with polyphage.provenance.UPSTREAM_COMMITS, which is what the
+# runtime checks the clones against. Imported rather than retyped so the
+# notebook and the drift check can never disagree.
+sys.path.insert(0, str(HERE))
+from polyphage.provenance import UPSTREAM_COMMITS  # noqa: E402
+
+PROTEINMPNN_COMMIT = UPSTREAM_COMMITS["ProteinMPNN"]
+THERMOMPNN_COMMIT = UPSTREAM_COMMITS["ThermoMPNN"]
 
 # This script is deliberately idempotent: running it twice on an unchanged tree
 # produces a byte-identical notebook. An earlier version stamped Cell 1 with the
@@ -91,12 +101,18 @@ after the fact, and a result whose code version is unknown cannot go in a paper.
 """),
     code(f"""
 POLYPHAGE_REF = "main"   # branch, tag or commit to run
+SEED = 1                 # one seed for the whole session
+
+import subprocess, sys, pathlib
+
+# Upstream model code is pinned by commit, not by branch. A branch is not a
+# version: cloning a moving `main` is the one dependency here that can change
+# under you with nothing in the record to show it.
+PROTEINMPNN_COMMIT = "{PROTEINMPNN_COMMIT}"
 
 !git clone -q https://github.com/dauparas/ProteinMPNN.git
 %cd ProteinMPNN
-!pip install -q biopython pymoo pandas matplotlib
-
-import subprocess, sys
+!git checkout -q $PROTEINMPNN_COMMIT
 
 !rm -rf /content/pp_src /content/ProteinMPNN/polyphage
 # Full clone, then checkout: `clone --branch` rejects a bare commit SHA, and
@@ -106,7 +122,19 @@ subprocess.run(
     ["git", "-C", "/content/pp_src", "checkout", "-q", POLYPHAGE_REF], check=True
 )
 !cp -r /content/pp_src/polyphage /content/ProteinMPNN/polyphage
-!mkdir -p outputs inputs/pdbs inputs/design_target
+!mkdir -p outputs inputs/pdbs inputs/design_target /content/results
+
+# Pinned when the checked-out ref carries a lock file; unpinned only on the
+# very first run against a ref that has none. This cell writes the lock file it
+# would have used, so the fix is always one commit away.
+_req = pathlib.Path("/content/pp_src/requirements-colab.txt")
+if _req.exists():
+    !pip install -q -r {{_req}}
+    print(f"installed pinned from {{_req.name}}")
+else:
+    !pip install -q biopython pymoo pandas matplotlib
+    print("UNPINNED: this ref has no requirements-colab.txt.")
+    print("Commit the one written below and later runs are reproducible.")
 
 sys.path.insert(0, '/content/ProteinMPNN')
 
@@ -117,14 +145,25 @@ sys.path.insert(0, '/content/ProteinMPNN')
 for _m in [_m for _m in sys.modules if _m.startswith('polyphage')]:
     del sys.modules[_m]
 
-sha = subprocess.run(
-    ["git", "-C", "/content/pp_src", "rev-parse", "--short", "HEAD"],
-    capture_output=True, text=True,
-).stdout.strip()
-print(f"polyphage code : {{sha}}  (ref: {{POLYPHAGE_REF}})")
+from polyphage import (format_environment, set_global_seed, write_environment,
+                       write_requirements)
+
+set_global_seed(SEED)
+
+# ENV is the record that goes with every number this session produces: code
+# SHA, package versions, accelerator, and whether the upstream clones match
+# their pins. Pass it to `log_run(..., provenance=ENV)`.
+ENV = write_environment(
+    "/content/results/environment.json",
+    code_repo="/content/pp_src",
+    upstream={{"ProteinMPNN": "/content/ProteinMPNN"}},
+)
+write_requirements(ENV, "/content/results/requirements-colab.txt")
+
+print(format_environment(ENV))
 print()
-print(f"Record `polyphage @ {{sha}}` with any result from this session. It is")
-print("the only thing that makes a run identifiable after the fact.")
+print(f"ref: {{POLYPHAGE_REF}}   seed: {{SEED}}")
+print("Record the SHA above with any result. results/environment.json has the rest.")
 print("ready")
 """),
     md("""
@@ -238,7 +277,7 @@ wall = time.time() - t0
 reports = report_front(target, res, names)
 print_front(reports)
 print(summarize(reports))
-log_run(config, reports, wall)
+log_run(config, reports, wall, provenance=ENV)
 """),
     md("""
 ### Cell 7b — Reproducibility (GATE)
@@ -296,7 +335,7 @@ wall = time.time() - t0
 
 reports = report_front(target, res, names)
 print_front(reports)
-log_run(config, reports, wall)
+log_run(config, reports, wall, provenance=ENV)
 """),
     md("""
 ## Cell 10 — Save the run log
@@ -347,12 +386,26 @@ predicts **ddG** -- the change in folding free energy when you mutate a residue.
 **Negative ddG = more stable.** It is built on ProteinMPNN's own embeddings, so
 it shares the backbone already loaded here.
 """),
-    code("""
+    code(f"""
 %cd /content
-!git clone https://github.com/Kuhlman-Lab/ThermoMPNN.git
+THERMOMPNN_COMMIT = "{THERMOMPNN_COMMIT}"
+!git clone -q https://github.com/Kuhlman-Lab/ThermoMPNN.git
+!git -C /content/ThermoMPNN checkout -q $THERMOMPNN_COMMIT
 !pip install -q pytorch-lightning omegaconf
 %cd /content/ProteinMPNN
-print("cloned")
+
+# Re-record now that the second model is on disk, so environment.json covers
+# both clones rather than only the one Cell 1 could see.
+from polyphage import format_environment, write_environment, write_requirements
+
+ENV = write_environment(
+    "/content/results/environment.json",
+    code_repo="/content/pp_src",
+    upstream={{"ProteinMPNN": "/content/ProteinMPNN",
+              "ThermoMPNN": "/content/ThermoMPNN"}},
+)
+write_requirements(ENV, "/content/results/requirements-colab.txt")
+print(format_environment(ENV))
 """),
     md("""
 ## Cell 13 — Confirm the interface (do not skip)
@@ -476,7 +529,7 @@ wall = time.time() - t0
 
 reports = report_front(target, res, names)
 print_front(reports)
-log_run({**config, "objectives": names}, reports, wall)
+log_run({**config, "objectives": names}, reports, wall, provenance=ENV)
 """),
     md("""
 ## Cell 16 — Control the new front
@@ -685,37 +738,66 @@ is a fourth objective to add. If greedy survives too, the negative result in
 obvious rescue. Report whichever happens.
 """),
     md("""
-## Cell 20 — Why does the search lose to a table lookup?
+## Cell 20 — Why does the search lose to a table lookup? (the paper's experiment)
 
-Three hypotheses from `results/baseline_comparison.md`, one config change each.
-Cheap: no new code, just `run()` with different arguments.
+`results/baseline_comparison.md` lists three reasons the search might be losing
+— budget, locality, and a novelty objective that pays for mutations regardless
+of quality — and says that none has been tested. Reporting "our search loses"
+without testing them is a complaint. Reporting what each defence is worth is a
+result, and it is the one this paper turns on.
 
-Run B is the interesting one. If the search *starting from* greedy improves on
-it, the honest claim becomes "a refiner, not a discoverer" — smaller than the
-original, and true.
+Four arms, each changing exactly one thing against the published configuration,
+every arm over the same seeds. One seed per arm would not support any claim:
+front size varies 3–21 across seeds on this problem, so a single run can show
+whatever you want it to.
+
+**Cost.** The three cheap arms are ~140 s per seed. `budget-10x` is ten times
+that, so it gets fewer seeds and is reported with its own n. Expect roughly an
+hour and a half; set `SEEDS` lower for a smoke test first.
 """),
     code("""
-import time
-from polyphage import compare_to_front, print_comparison, report_front, run
+from polyphage import (ARMS, experiment_table, greedy_ddg_variant,
+                       run_experiment, write_experiment)
+from polyphage.experiments import ARMS_BY_NAME
 
-trials = {
-    "A  six times the budget": dict(n_gen=150),
-    "B  seeded from greedy":   dict(n_gen=25, seed_seq=baseline.sequence),
-    "C  no novelty objective": dict(n_gen=25, objectives=objectives[:2]),
-}
+baseline = greedy_ddg_variant(target, oracle, n_mutations=9)
+by_name = {o.name: o for o in objectives}
 
-for label, kw in trials.items():
-    objs = kw.pop("objectives", objectives)
-    names = [o.name for o in objs]
-    t0 = time.time()
-    res = run(target, objs, pop_size=40, max_mutations=10, seed=1,
-              verbose=False, **kw)
-    front = report_front(target, res, names)
-    best_ddg = min((v.objectives.get("ddg", 0.0) for v in front), default=0.0)
-    print(f"{label:<26} {len(front):>3} variants  best ddg {best_ddg:+.3f}  "
-          f"{time.time() - t0:>5.0f}s")
-    print_comparison(compare_to_front(target, oracle, front, scorer=batch, n_mutations=9))
-    print()
+SEEDS      = list(range(1, 11))   # cheap arms
+BIG_SEEDS  = list(range(1, 4))    # budget-10x: ten times the cost per seed
+
+cheap = tuple(a for a in ARMS if a.name != "budget-10x")
+experiment = run_experiment(target, by_name, SEEDS,
+                            baseline_seq=baseline.sequence, arms=cheap)
+
+big = run_experiment(target, by_name, BIG_SEEDS,
+                     baseline_seq=baseline.sequence,
+                     arms=(ARMS_BY_NAME["budget-10x"],))
+experiment["arms"].update(big["arms"])
+
+print(experiment_table(experiment))
+write_experiment(experiment, "/content/results/arms.json", provenance=ENV)
+"""),
+    md("""
+Read the table against one question: **does any arm produce a front member the
+greedy baseline does not dominate?** If none does, the negative result holds and
+the paper writes itself. If `greedy-seeded` does, the honest claim shrinks to
+"a refiner, not a discoverer" — smaller than the original, and true.
+
+`beats_baseline` is the test, applied per arm to the front you already have in
+`reports`. It is the same dominance rule the search uses to build its front, so
+nobody gets to argue about the scoring afterwards.
+"""),
+    code("""
+from polyphage import beats_baseline, compare_to_front, print_comparison
+
+print_comparison(compare_to_front(target, oracle, reports, scorer=batch, n_mutations=9))
+
+base_obj = {"mpnn_nll": baseline.objectives["mpnn_nll"],
+             "ddg": baseline.total_ddg}
+front_obj = [{"mpnn_nll": r.objectives["mpnn_nll"], "ddg": r.objectives["ddg"]}
+             for r in reports]
+print(beats_baseline(front_obj, base_obj))
 """),
     md("""
 ---

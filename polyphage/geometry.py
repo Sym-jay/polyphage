@@ -207,10 +207,18 @@ class StructurePredictor:
             else ("cuda" if torch.cuda.is_available() else "cpu")
         )
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-        self.model = EsmForProteinFolding.from_pretrained(model_name)
+        # The weights are 8.4 GB and the repository ships them twice, as a
+        # .bin and as safetensors. Without `use_safetensors` transformers can
+        # fetch both, which is 17 GB for a 8.4 GB model.
+        self.model = EsmForProteinFolding.from_pretrained(
+            model_name, use_safetensors=True, low_cpu_mem_usage=True,
+        )
         self.model = self.model.to(self.device).eval()
 
         if self.device.type == "cuda":
+            # Both are needed at 265 residues on a 16 GB card: the language
+            # model in half precision, and a chunked trunk. Drop chunk_size to
+            # 32 or 16 if it still runs out of memory.
             self.model.esm = self.model.esm.half()
             self.model.trunk.set_chunk_size(chunk_size)
 

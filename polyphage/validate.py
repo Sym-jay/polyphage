@@ -125,13 +125,19 @@ def log_run(
     reports: list[VariantReport],
     wall_seconds: float,
     path: str | Path = "runs.jsonl",
+    provenance: dict | None = None,
 ) -> dict:
     """Append a run record. The progression across runs is the report narrative;
-    it cannot be reconstructed later if runs are not logged as they happen."""
+    it cannot be reconstructed later if runs are not logged as they happen.
+
+    `provenance` is `polyphage.environment_report()`: the code SHA, the package
+    versions and the accelerator. A record without it says what was produced but
+    not what produced it, which is one commit away from being unusable."""
     record = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "wall_seconds": round(wall_seconds, 1),
         "config": config,
+        "provenance": provenance,
         "results": summarize(reports),
         "variants": [
             {"mutations": r.mutation_str, "objectives": r.objectives, "n_mut": r.n_mutations}
