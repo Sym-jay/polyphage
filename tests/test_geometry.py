@@ -202,3 +202,72 @@ def test_print_screen_counts_only_the_variants(capsys):
 def test_print_screen_survives_an_empty_run(capsys):
     print_screen([])
     assert "nothing screened" in capsys.readouterr().out
+
+
+# --- loading ESMFold without running the host out of memory ------------------
+
+class _Recorder:
+    """Stands in for `EsmForProteinFolding.from_pretrained`."""
+
+    def __init__(self, accepts=("dtype",)):
+        self.accepts = accepts
+        self.calls = []
+
+    def __call__(self, model_name, **kwargs):
+        self.calls.append(kwargs)
+        for key in ("dtype", "torch_dtype"):
+            if key in kwargs and key not in self.accepts:
+                raise TypeError(
+                    f"from_pretrained() got an unexpected keyword argument '{key}'"
+                )
+        return f"model:{model_name}"
+
+
+def test_dtype_is_passed_on_a_version_that_takes_dtype():
+    from polyphage import load_pretrained
+    rec = _Recorder(accepts=("dtype",))
+    assert load_pretrained(rec, "esmfold", dtype="fp16") == "model:esmfold"
+    assert rec.calls[0]["dtype"] == "fp16"
+    assert len(rec.calls) == 1
+
+
+def test_falls_back_to_the_older_spelling():
+    from polyphage import load_pretrained
+    rec = _Recorder(accepts=("torch_dtype",))
+    load_pretrained(rec, "esmfold", dtype="fp16")
+    assert [set(c) & {"dtype", "torch_dtype"} for c in rec.calls] == [
+        {"dtype"}, {"torch_dtype"}
+    ]
+
+
+def test_loads_without_a_dtype_when_neither_spelling_is_accepted():
+    from polyphage import load_pretrained
+    rec = _Recorder(accepts=())
+    assert load_pretrained(rec, "esmfold", dtype="fp16") == "model:esmfold"
+    assert rec.calls[-1] == {}
+
+
+def test_other_kwargs_survive_every_attempt():
+    from polyphage import load_pretrained
+    rec = _Recorder(accepts=())
+    load_pretrained(rec, "esmfold", dtype="fp16", use_safetensors=True)
+    assert all(c["use_safetensors"] is True for c in rec.calls)
+
+
+def test_a_real_error_is_not_retried_three_times():
+    # A TypeError from inside the loader must surface as itself, not as the
+    # last of three identical failures with the cause hidden.
+    from polyphage import load_pretrained
+
+    def broken(model_name, **kwargs):
+        raise TypeError("expected Tensor, got NoneType")
+
+    with pytest.raises(TypeError, match="expected Tensor"):
+        load_pretrained(broken, "esmfold", dtype="fp16")
+
+
+def test_no_dtype_means_one_plain_call():
+    from polyphage import load_pretrained
+    rec = _Recorder(accepts=())
+    load_pretrained(rec, "esmfold")
+    assert rec.calls == [{}]

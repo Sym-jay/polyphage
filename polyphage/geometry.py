@@ -186,18 +186,57 @@ def triad_geometry(pdb_source, target, triad: tuple[int, ...] = CATALYTIC_TRIAD,
     )
 
 
+def load_pretrained(loader, model_name: str, dtype=None, **kwargs):
+    """Call a `from_pretrained` with whichever dtype argument it accepts.
+
+    transformers renamed `torch_dtype` to `dtype`; both spellings are in the
+    wild, and which one works depends on the version Colab happens to ship that
+    week. Guessing wrong raises TypeError at load time, after the weights have
+    already been fetched.
+
+    A TypeError that does not name the argument we passed is re-raised rather
+    than retried -- otherwise a genuine error inside the loader would be tried
+    three times and reported as the last of three identical failures.
+    """
+    attempts = [{"dtype": dtype}, {"torch_dtype": dtype}] if dtype is not None else []
+    attempts.append({})
+    last = None
+    for extra in attempts:
+        try:
+            return loader(model_name, **kwargs, **extra)
+        except TypeError as exc:
+            if extra and not any(k in str(exc) for k in extra):
+                raise
+            last = exc
+    raise last
+
+
 class StructurePredictor:
     """ESMFold, loaded once and reused -- the shape ``BatchScorer`` already uses.
 
     Folding is the slow half (roughly 30-60 s for 265 residues on a T4), so the
     model is built in ``__init__`` and ``fold`` is cheap to call in a loop.
 
-    On a T4 both of these are needed or 265 residues will not fit: the language
-    model in half precision, and a chunked trunk.
+    Two different memory limits bite here, and only one of them is the GPU:
+
+    * **Host RAM, at load.** esmfold_v1 wraps ESM2-3B. In float32 that is about
+      11 GB of parameters, and a free Colab VM has 12.7 GB of system RAM, so
+      loading at full precision and halving afterwards runs the VM out of
+      memory before the model ever reaches the card. ``dtype`` therefore
+      defaults to float16 on CUDA: the weights are never materialised in
+      float32 at all.
+    * **VRAM, while folding.** The language model stays in half precision and
+      the trunk is chunked; at 265 residues both are needed on a 16 GB card.
+
+    The trade is explicit. Loading in float16 rounds the weights before the
+    trunk is restored to float32, so this is not numerically identical to a
+    float32 load. It is what makes the screen run at all on a free VM. Pass
+    ``dtype=torch.float32`` on a machine with the RAM to spare.
     """
 
     def __init__(self, model_name: str = "facebook/esmfold_v1",
-                 device: str | None = None, chunk_size: int = 64):
+                 device: str | None = None, chunk_size: int = 64,
+                 dtype=None, trunk_float32: bool = True):
         import torch
         from transformers import AutoTokenizer, EsmForProteinFolding
 
@@ -206,21 +245,33 @@ class StructurePredictor:
             device if device is not None
             else ("cuda" if torch.cuda.is_available() else "cpu")
         )
+        if dtype is None:
+            # float16 buys nothing on CPU and costs accuracy, so it is for CUDA
+            # only -- but on CUDA it is what keeps the load inside host RAM.
+            dtype = torch.float16 if self.device.type == "cuda" else torch.float32
+        self.dtype = dtype
+
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         # The weights are 8.4 GB and the repository ships them twice, as a
         # .bin and as safetensors. Without `use_safetensors` transformers can
         # fetch both, which is 17 GB for a 8.4 GB model.
-        self.model = EsmForProteinFolding.from_pretrained(
-            model_name, use_safetensors=True, low_cpu_mem_usage=True,
+        self.model = load_pretrained(
+            EsmForProteinFolding.from_pretrained, model_name, dtype=dtype,
+            use_safetensors=True, low_cpu_mem_usage=True,
         )
         self.model = self.model.to(self.device).eval()
 
         if self.device.type == "cuda":
-            # Both are needed at 265 residues on a 16 GB card: the language
-            # model in half precision, and a chunked trunk. Drop chunk_size to
-            # 32 or 16 if it still runs out of memory.
+            # The language model in half precision and a chunked trunk: at 265
+            # residues both are needed on a 16 GB card. Drop chunk_size to 32
+            # or 16 if it still runs out of VRAM.
             self.model.esm = self.model.esm.half()
             self.model.trunk.set_chunk_size(chunk_size)
+            if trunk_float32 and dtype == torch.float16:
+                # The folding trunk accumulates over many layers and overflows
+                # in float16; upstream runs it in float32. Doing this after the
+                # load keeps the peak host usage at the float16 figure.
+                self.model.trunk = self.model.trunk.float()
 
     def fold(self, seq: str) -> str:
         """Fold one sequence. Returns PDB text, pLDDT in the B-factor column."""

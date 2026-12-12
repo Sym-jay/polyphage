@@ -66,10 +66,44 @@ installs pinned and this is the last unpinned run in the project.
 
 ## Still outstanding
 
-The replication sweep (Cell 17) is **still running** as this is written — seed 2
-of 20, roughly 140 s each, so about three quarters of an hour in total. Cells 18,
-19 and 20 are queued behind it. Until that sweep finishes,
-[`replication_20seeds.md`](replication_20seeds.md) still stands on its October
-numbers and has not been reproduced under a recorded environment.
+## The replication sweep reproduced too
 
-The numbers above are from completed cells and do not depend on the sweep.
+All 20 seeds completed, ~150 s each.
+
+| | October | December |
+|---|---|---|
+| Front size | mean 12.2, range 3–21 | mean 12.2, range 3–21 |
+| Front diversity | 7.1 | 7.1 |
+| Seeds recovering any exact mutation | 5/20, CI [11%, 47%] | 5/20, CI [11%, 47%] |
+| FAST:186H | 2/20 | 2/20 |
+| FAST:233K, Dura:168R, Dura:140D, Dura:165A | 1/20 each | 1/20 each |
+| Survives all four nulls | FAST:186H only | FAST:186H only |
+
+The **only** difference anywhere in the sweep is in the p-values: 0.0028 here
+against 0.0030 in October for FAST:186H, 0.0988 against 0.1027 for the rest.
+Those come from `null_rate_per_run`, which estimates the chance rate by Monte
+Carlo at 20,000 draws, so they are expected to wobble in the third decimal and
+are not seeded by `SEED`. Every count, interval and verdict is identical.
+
+Cell 18 reproduced as well: the greedy baseline is the same nine mutations
+(`A33V T110I Q127L L216R N225T N233K R260W C273F D283R`), summed ddG −11.971,
+`mpnn_nll` 1.3601 against wild type 1.3779, recovering FAST:233K where the
+front recovers nothing.
+
+This is what [`replication_20seeds.md`](replication_20seeds.md) and
+[`baseline_comparison.md`](baseline_comparison.md) needed: both now stand on
+numbers produced under a recorded environment.
+
+## Still outstanding
+
+**Cell 19 ran out of host RAM**, so the geometry screen is still the one gate
+that has never executed, and Cell 20 is behind it.
+
+The cause is identifiable and now fixed. `esmfold_v1` wraps ESM2-3B, which is
+about 11 GB of float32 parameters; a free Colab VM has 12.7 GB of system RAM.
+The loader halved the language model *after* `from_pretrained` had already
+materialised everything at full precision, so the VM died before the model
+reached the card. `StructurePredictor` now loads in float16 on CUDA and
+restores the trunk to float32 afterwards, which keeps peak host usage at the
+float16 figure. That is a real numerical trade, stated in the docstring rather
+than hidden: pass `dtype=torch.float32` where the RAM exists.

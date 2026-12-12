@@ -90,7 +90,8 @@ reviewer will say it for you.
 Baseline dominates **16 of 16** front members. 3.5× more stabilising than the
 front's best, while also folding better.
 
-**Have:** `results/baseline_comparison.md` (single run, seed 1).
+**Have:** `results/baseline_comparison.md` (single run, seed 1), reproduced
+exactly on 2026-12-12 — same nine mutations, same ddG, same foldability.
 **MISSING:** the same comparison across seeds. One front is an anecdote at the
 level of the method, the same way one run was an anecdote at the level of a
 mutation. → **Cell 20, `matched` arm.**
@@ -123,7 +124,9 @@ Across 20 seeds: front size mean 12.2 (range 3–21), diversity 7.1, 5/20 = 25%
 of seeds recovered a published mutation against a 2.51% chance rate,
 p = 1.1 × 10⁻⁴. D186H clears all four nulls.
 
-**Have:** `results/replication_20seeds.md`.
+**Have:** `results/replication_20seeds.md`, reproduced in full on 2026-12-12
+under a recorded environment — every count, interval and verdict identical,
+only the Monte-Carlo null rates differing in the third decimal.
 **Framing:** this is the strongest pro-search evidence in the repository and it
 is still weaker than the baseline, which recovers a known mutation every run,
 deterministically. The section exists to be honest, not to rescue the method.
