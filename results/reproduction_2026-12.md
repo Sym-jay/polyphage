@@ -66,7 +66,10 @@ installs pinned and this is the last unpinned run in the project.
 
 ## Still outstanding
 
-Cells 18, 19 and 20 did not run in this session. The replication sweep (Cell 17)
-was at seed 2 of 20 when the session ended, so
+The replication sweep (Cell 17) is **still running** as this is written — seed 2
+of 20, roughly 140 s each, so about three quarters of an hour in total. Cells 18,
+19 and 20 are queued behind it. Until that sweep finishes,
 [`replication_20seeds.md`](replication_20seeds.md) still stands on its October
 numbers and has not been reproduced under a recorded environment.
+
+The numbers above are from completed cells and do not depend on the sweep.
