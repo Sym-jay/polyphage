@@ -166,9 +166,13 @@ Pinned upstream commits, one seed block covering `random`/`numpy`/`torch`, an
 environment record written beside every run, and a lock file generated from an
 environment that worked. Every result file carries the code SHA that produced it.
 
-**Have:** `polyphage/provenance.py`, PR #15.
-**MISSING:** `requirements-colab.txt`, which the first Colab run on that branch
-writes. Commit it.
+**Have:** `polyphage/provenance.py`, `requirements-colab.txt`, and
+`results/reproduction_2026-12.md` — the October three-objective front reproduced
+16/16 identical on 2026-12-12 under a recorded environment, first attempt.
+
+That record is the section's strongest sentence, with one caveat written into it:
+October's environment was never captured, so the two stacks almost certainly
+differed but cannot be shown to have differed. Do not overstate it.
 
 ---
 
